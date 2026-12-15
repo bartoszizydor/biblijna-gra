@@ -1,0 +1,725 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wycieczka po Jerozolimie</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #cfe3f0;
+               font-family: "Trebuchet MS", sans-serif; }
+  #hud { position: fixed; top: 12px; left: 12px; max-width: min(360px, calc(100% - 24px));
+         background: rgba(253, 246, 227, .92); color: #3b2f1e; border-radius: 10px;
+         padding: 10px 14px; font-size: 14px; line-height: 1.4; }
+  #hud h1 { font-size: 18px; margin: 0 0 4px; }
+  #hud button { font: inherit; margin: 6px 6px 0 0; padding: 6px 10px; border-radius: 8px;
+                border: 1px solid #8a6d3b; background: #f3e3bd; color: #3b2f1e; cursor: pointer; }
+  canvas { display: block; touch-action: none; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="hud">
+  <h1>Jerozolima ok. 30 r. n.e.</h1>
+  <div><b>Komputer:</b> WASD lub strzałki – chodzenie, przeciągnij myszą – rozglądanie, N – następne miejsce.</div>
+  <div><b>Gogle:</b> lewa gałka – chodzenie, prawa – obrót, spust lub szczypnięcie – następne miejsce, B/Y – poprzednie.</div>
+  <button id="prev" type="button">◀ Poprzednie</button><button id="next" type="button">Następne ▶</button>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import { VRButton } from 'three/addons/webxr/VRButton.js';
+import { Sky } from 'three/addons/objects/Sky.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+
+// ---------- Przystanki wycieczki: pos = gdzie stajesz, look = na co patrzysz (x: wschód, z: południe) ----------
+const STOPS = [
+  { name: 'Góra Oliwna', pos: [168, -10], look: [52, -8], ref: 'Łk 19,41-44',
+    text: 'Stoisz na Górze Oliwnej, na wschód od Jerozolimy. Przed tobą miasto z czasów Pana Jezusa. Najjaśniej lśni Świątynia. Stąd Jezus patrzył na miasto i zapłakał nad nim. Naciśnij spust (albo N), by przejść dalej.' },
+  { name: 'Ogród Getsemani', pos: [114, -22], look: [124, -26], ref: 'Mt 26,36-46',
+    text: 'U stóp Góry Oliwnej rosły oliwki, a tu stała tłocznia oliwy (po hebrajsku „gat szemanim”). W tym ogrodzie Jezus modlił się w nocy przed męką: „Nie moja wola, lecz Twoja niech się stanie”. Tutaj Go pojmano.' },
+  { name: 'Świątynia', pos: [71, -19], look: [58, -8], ref: 'Łk 2,41-52; J 2,13-16',
+    text: 'Świątynię przebudował król Herod Wielki. Była z białego kamienia, ozdobiona złotem. Przed nią stał ołtarz ofiarny. Tu dwunastoletni Jezus rozmawiał z nauczycielami, a później wypędził ze świątyni handlarzy.' },
+  { name: 'Twierdza Antonia', pos: [30, -30], look: [18, -48], ref: 'Dz 21,30-40',
+    text: 'Z tej twierdzy rzymscy żołnierze pilnowali porządku na placu świątynnym. Kiedy tłum chciał zabić świętego Pawła, żołnierze zabrali go właśnie tutaj, a on ze schodów przemówił do ludzi.' },
+  { name: 'Sadzawka Betesda', pos: [45, -49], look: [45, -60], ref: 'J 5,1-9',
+    text: 'Sadzawka z pięcioma krużgankami. Leżało tu wielu chorych. Jezus spotkał człowieka chorego od 38 lat i powiedział mu: „Wstań, weź swoje łoże i chodź”. Człowiek od razu wyzdrowiał.' },
+  { name: 'Pałac Heroda', pos: [-70, -30], look: [-95, -40], ref: 'Mk 15,16',
+    text: 'Herod Wielki zbudował tu pałac i trzy wysokie wieże. Rzymski namiestnik Piłat mieszkał tu, gdy przyjeżdżał do Jerozolimy. Dziś w tym miejscu stoi twierdza zwana Wieżą Dawida.' },
+  { name: 'Wieczernik', pos: [-55, 42], look: [-62, 52], ref: 'Mk 14,12-26; Dz 2,1-4',
+    text: 'W sali na piętrze Jezus zjadł z uczniami Ostatnią Wieczerzę i ustanowił Eucharystię. Według tradycji w tym samym miejscu na apostołów zstąpił Duch Święty w dniu Pięćdziesiątnicy.' },
+  { name: 'Miasto Dawida', pos: [35, 60], look: [38, 74], ref: '2 Sm 5,6-10',
+    text: 'To najstarsza część Jerozolimy. Około 1000 lat przed Chrystusem król Dawid zdobył tu twierdzę Jebusytów i uczynił ją swoją stolicą. Dlatego Jerozolimę nazywa się Miastem Dawida.' },
+  { name: 'Sadzawka Siloe', pos: [32, 91], look: [32, 102], ref: 'J 9,1-11; 2 Krl 20,20',
+    text: 'Wodę do tej sadzawki doprowadza tunel wykuty w skale za króla Ezechiasza. Jezus posłał tu niewidomego od urodzenia: „Idź, obmyj się w sadzawce Siloe”. Człowiek obmył się i odzyskał wzrok.' },
+  { name: 'Golgota i pusty grób', pos: [-120, -42], look: [-132, -52], ref: 'J 19,17-18; J 20,1-18',
+    text: 'Za murami miasta, na wzgórzu Golgota, Jezus został ukrzyżowany. Pochowano Go w pobliskim ogrodzie, w grobie wykutym w skale. Trzeciego dnia grób był pusty – Jezus zmartwychwstał!' },
+];
+
+// ---------- Teren ----------
+const PLAT = { x1: 25, x2: 80, z1: -40, z2: 20, y: 10 };      // plac świątynny
+const STAIRS = { x1: 45, x2: 60, z1: 20, z2: 34 };              // schody od południa
+const WALL = [[-100, -70], [82, -70], [82, 25], [55, 110], [20, 110], [10, 60], [-40, 70], [-100, 40]];
+
+const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+const lerp = (a, b, t) => a + (b - a) * t;
+const hash = (x, z) => { const s = Math.sin(x * 127.1 + z * 311.7) * 43758.5453; return s - Math.floor(s); };
+function vnoise(x, z) {
+  const xi = Math.floor(x), zi = Math.floor(z), xf = x - xi, zf = z - zi;
+  const u = xf * xf * (3 - 2 * xf), v = zf * zf * (3 - 2 * zf);
+  return lerp(lerp(hash(xi, zi), hash(xi + 1, zi), u), lerp(hash(xi, zi + 1), hash(xi + 1, zi + 1), u), v);
+}
+function ground(x, z) {
+  return 2 + 26 * smooth(105, 190, x)                          // Góra Oliwna
+    - 7 * Math.exp(-(((x - 98) / 12) ** 2))                     // dolina Cedronu
+    + 3 * Math.exp(-((x + 60) ** 2 + (z - 10) ** 2) / 3000)     // Miasto Górne
+    + 0.5 * (vnoise(x * 0.05, z * 0.05) - 0.5)                  // drobne nierówności
+    + smooth(230, 450, Math.hypot(x, z)) * 45 * vnoise(x * 0.006 + 3, z * 0.006 + 7);   // dalekie wzgórza
+}
+const inRect = (x, z, r) => x >= r.x1 && x <= r.x2 && z >= r.z1 && z <= r.z2;
+function floorY(x, z) {
+  if (inRect(x, z, PLAT)) return PLAT.y;
+  if (inRect(x, z, STAIRS)) { const t = (z - STAIRS.z1) / (STAIRS.z2 - STAIRS.z1); return PLAT.y + (ground(x, z) - PLAT.y) * t; }
+  return ground(x, z);
+}
+function inPoly(x, z, poly) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, zi] = poly[i], [xj, zj] = poly[j];
+    if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) inside = !inside;
+  }
+  return inside;
+}
+function distToPolyEdge(x, z, poly) {
+  let d = Infinity;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [ax, az] = poly[j], [bx, bz] = poly[i], dx = bx - ax, dz = bz - az;
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz)));
+    d = Math.min(d, Math.hypot(x - ax - t * dx, z - az - t * dz));
+  }
+  return d;
+}
+// samosprawdzenie geometrii
+console.assert(inPoly(0, 0, WALL) && !inPoly(-130, -50, WALL) && !inPoly(114, -22, WALL), 'mury');
+console.assert(floorY(50, -10) === PLAT.y && Math.abs(floorY(50, 34) - ground(50, 34)) < 1e-9, 'plac i schody');
+for (const s of STOPS.slice(4, 9)) console.assert(inPoly(s.pos[0], s.pos[1], WALL), 'przystanek w mieście: ' + s.name);
+
+// deterministyczny los, żeby miasto zawsze wyglądało tak samo
+let seed = 7;
+const rnd = () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+
+// ---------- Renderer, niebo, światło ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.9;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.shadowMap.autoUpdate = false;   // świat się nie rusza: cienie liczymy raz, potem są za darmo
+renderer.shadowMap.needsUpdate = true;
+renderer.xr.enabled = true;
+renderer.xr.setFoveation(1);
+document.body.appendChild(renderer.domElement);
+document.body.appendChild(VRButton.createButton(renderer));
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(0xc9d6df, 220, 900);
+const SUN_DIR = new THREE.Vector3(90, 110, 50).normalize();   // poranne słońce od wschodu oświetla fasadę Świątyni
+const sky = new Sky();
+sky.scale.setScalar(4000);
+sky.material.uniforms.turbidity.value = 5;
+sky.material.uniforms.rayleigh.value = 1.3;
+sky.material.uniforms.mieCoefficient.value = 0.004;
+sky.material.uniforms.mieDirectionalG.value = 0.8;
+sky.material.uniforms.sunPosition.value.copy(SUN_DIR);
+scene.add(sky);
+scene.add(new THREE.HemisphereLight(0xc4d8ee, 0x9a8462, 1.1));
+const sun = new THREE.DirectionalLight(0xfff0d6, 2.6);
+sun.position.copy(SUN_DIR).multiplyScalar(300);
+sun.castShadow = true;
+Object.assign(sun.shadow.camera, { left: -230, right: 230, top: 230, bottom: -230, near: 10, far: 700 });
+sun.shadow.mapSize.set(4096, 4096);
+sun.shadow.bias = -0.0004;
+sun.shadow.normalBias = 0.08;
+scene.add(sun, sun.target);
+
+const player = new THREE.Group();
+scene.add(player);
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.1, 5000);
+camera.rotation.order = 'YXZ';
+camera.position.y = 1.6;
+player.add(camera);
+
+// ---------- Tekstury rysowane w programie (nic nie pobieramy) ----------
+function makeTex(draw, size = 512) {
+  const c = document.createElement('canvas'); c.width = c.height = size;
+  draw(c.getContext('2d'), size);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  return t;
+}
+const rgb = (r, g, b, a = 1) => `rgba(${r | 0},${g | 0},${b | 0},${a})`;
+const wrap9 = (size, fn) => { for (const dx of [-size, 0, size]) for (const dy of [-size, 0, size]) fn(dx, dy); };
+function grain(g, size, n, a) {
+  for (let i = 0; i < n; i++) {
+    const v = rnd() < 0.5 ? 0 : 255;
+    g.fillStyle = rgb(v, v, v, a * rnd());
+    g.fillRect(rnd() * size, rnd() * size, 1 + rnd() * 2, 1 + rnd() * 2);
+  }
+}
+function blotches(g, size, n, rMin, rMax, colors) {
+  for (let i = 0; i < n; i++) {
+    const x = rnd() * size, y = rnd() * size, r = rMin + rnd() * (rMax - rMin), c = colors[(rnd() * colors.length) | 0];
+    wrap9(size, (dx, dy) => {
+      const gr = g.createRadialGradient(x + dx, y + dy, 0, x + dx, y + dy, r);
+      gr.addColorStop(0, c); gr.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = gr; g.fillRect(x + dx - r, y + dy - r, 2 * r, 2 * r);
+    });
+  }
+}
+// mur z ciosów: rzędy bloków, każdy w innym odcieniu, z fazowanym obrzeżem jak w murach Heroda
+function masonry(g, size, rows, minW, maxW, base, spread, mortar, gap, drafted, round) {
+  g.fillStyle = mortar; g.fillRect(0, 0, size, size);
+  const rowH = size / rows;
+  for (let r = 0; r < rows; r++) {
+    const y = r * rowH, off = rnd() * size;
+    let x = 0;
+    while (x < size - 1) {
+      let w = minW + rnd() * (maxW - minW);
+      if (size - x - w < minW) w = size - x;
+      const k = 1 + (rnd() - 0.5) * spread, warm = (rnd() - 0.5) * 10;
+      for (const sx of [x + off, x + off - size]) {
+        const bx = sx + gap, by = y + gap, bw = w - 2 * gap, bh = rowH - 2 * gap;
+        const gr = g.createLinearGradient(0, by, 0, by + bh);
+        gr.addColorStop(0, rgb(base[0] * k * 1.06 + warm, base[1] * k * 1.06, base[2] * k * 1.04 - warm));
+        gr.addColorStop(1, rgb(base[0] * k * 0.9 + warm, base[1] * k * 0.9, base[2] * k * 0.88 - warm));
+        g.fillStyle = gr;
+        g.beginPath(); g.roundRect(bx, by, bw, bh, round); g.fill();
+        if (drafted) {
+          g.fillStyle = rgb(255, 250, 235, 0.12);
+          g.fillRect(bx + 9, by + 9, bw - 18, bh - 18);
+          g.strokeStyle = rgb(60, 45, 25, 0.25); g.lineWidth = 2;
+          g.strokeRect(bx + 8, by + 8, bw - 16, bh - 16);
+        }
+      }
+      x += w;
+    }
+  }
+}
+const TEX = {
+  ashlar: makeTex((g, s) => {
+    masonry(g, s, 4, 140, 300, [222, 207, 176], 0.14, '#8f7f62', 3, true, 2);
+    blotches(g, s, 40, 20, 70, [rgb(90, 70, 40, 0.10), rgb(255, 250, 235, 0.10)]);
+    grain(g, s, 30000, 0.18);
+  }),
+  rubble: makeTex((g, s) => {
+    masonry(g, s, 9, 40, 110, [214, 196, 160], 0.22, '#7d6c52', 4, false, 10);
+    g.fillStyle = rgb(232, 220, 196, 0.28); g.fillRect(0, 0, s, s);   // przetarty tynk
+    blotches(g, s, 50, 20, 90, [rgb(70, 55, 35, 0.12), rgb(255, 248, 230, 0.15)]);
+    grain(g, s, 30000, 0.2);
+  }),
+  ground: makeTex((g, s) => {
+    g.fillStyle = rgb(186, 160, 114); g.fillRect(0, 0, s, s);
+    blotches(g, s, 260, 10, 60, [rgb(120, 95, 60, 0.22), rgb(220, 200, 160, 0.25), rgb(130, 130, 80, 0.18)]);
+    for (let i = 0; i < 900; i++) {   // kamyki
+      const x = rnd() * s, y = rnd() * s, r = 1 + rnd() * 4, v = 130 + rnd() * 90;
+      g.fillStyle = rgb(v, v * 0.95, v * 0.85, 0.85);
+      g.beginPath(); g.ellipse(x, y, r, r * 0.7, rnd() * 3, 0, 7); g.fill();
+      g.fillStyle = rgb(60, 45, 30, 0.35); g.fillRect(x - r * 0.6, y + r * 0.5, r * 1.4, 1.2);
+    }
+    g.lineWidth = 1.2;
+    for (let i = 0; i < 700; i++) {   // sucha trawa
+      const x = rnd() * s, y = rnd() * s;
+      g.strokeStyle = rnd() < 0.5 ? rgb(150, 140, 80, 0.55) : rgb(110, 115, 60, 0.5);
+      g.beginPath(); g.moveTo(x, y); g.lineTo(x + (rnd() - 0.5) * 6, y - 3 - rnd() * 6); g.stroke();
+    }
+    grain(g, s, 40000, 0.2);
+  }),
+  rock: makeTex((g, s) => {
+    g.fillStyle = rgb(150, 138, 116); g.fillRect(0, 0, s, s);
+    blotches(g, s, 220, 10, 70, [rgb(80, 70, 55, 0.25), rgb(210, 200, 180, 0.25), rgb(120, 110, 70, 0.15)]);
+    g.lineWidth = 1.5;
+    for (let i = 0; i < 60; i++) {   // pęknięcia
+      let x = rnd() * s, y = rnd() * s;
+      g.strokeStyle = rgb(50, 40, 30, 0.5);
+      g.beginPath(); g.moveTo(x, y);
+      for (let k = 0; k < 6; k++) { x += (rnd() - 0.5) * 40; y += rnd() * 25; g.lineTo(x, y); }
+      g.stroke();
+    }
+    grain(g, s, 40000, 0.25);
+  }),
+  wood: makeTex((g, s) => {
+    g.fillStyle = rgb(105, 74, 46); g.fillRect(0, 0, s, s);
+    for (let i = 0; i < 260; i++) {
+      const x = rnd() * s, v = 60 + rnd() * 70;
+      g.strokeStyle = rgb(v, v * 0.7, v * 0.45, 0.5); g.lineWidth = 1 + rnd() * 3;
+      g.beginPath(); g.moveTo(x, 0); g.bezierCurveTo(x + (rnd() - 0.5) * 20, s / 3, x + (rnd() - 0.5) * 20, s * 2 / 3, x, s); g.stroke();
+    }
+    grain(g, s, 20000, 0.2);
+  }, 256),
+};
+
+// Materiał z teksturą „przyklejoną do świata” (rzut z trzech stron): bloki mają tę samą wielkość na każdej ścianie, bez rozciągania
+function worldMat(tex, color = 0xffffff, scale = 0.25, mixFar = 0) {
+  const m = new THREE.MeshLambertMaterial({ color, map: tex });
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.uScale = { value: scale };
+    sh.uniforms.uMix = { value: mixFar };
+    sh.vertexShader = 'varying vec3 vWP;\nvarying vec3 vWN;\n' + sh.vertexShader.replace('#include <project_vertex>', `#include <project_vertex>
+      vec4 wp_ = vec4(transformed, 1.0);
+      mat3 nm_ = mat3(modelMatrix);
+      #ifdef USE_INSTANCING
+        wp_ = instanceMatrix * wp_;
+        nm_ = nm_ * mat3(instanceMatrix);
+      #endif
+      vWP = (modelMatrix * wp_).xyz;
+      vWN = normalize(nm_ * objectNormal);`);
+    sh.fragmentShader = 'uniform float uScale;\nuniform float uMix;\nvarying vec3 vWP;\nvarying vec3 vWN;\n' + sh.fragmentShader.replace('#include <map_fragment>', `
+      vec3 w_ = pow(abs(vWN), vec3(4.0));
+      w_ /= w_.x + w_.y + w_.z;
+      vec3 p_ = vWP * uScale;
+      vec4 tx_ = texture2D(map, p_.zy) * w_.x + texture2D(map, p_.xz) * w_.y + texture2D(map, p_.xy) * w_.z;
+      if (uMix > 0.0) tx_ = mix(tx_, texture2D(map, p_.xz * 0.21 + 0.37), uMix);
+      diffuseColor *= tx_;`);
+  };
+  return m;
+}
+const mats = {};
+const mat = (c) => mats[c] ??= new THREE.MeshLambertMaterial({ color: c });
+const M = {
+  wall: worldMat(TEX.ashlar, 0xd8c8a2, 0.22),
+  platform: worldMat(TEX.ashlar, 0xe6d9b8, 0.17),
+  temple: worldMat(TEX.ashlar, 0xfffbf2, 0.3),
+  stone: worldMat(TEX.ashlar, 0xeee3ca, 0.3),
+  house: worldMat(TEX.rubble, 0xfff0d2, 0.33),
+  rock: worldMat(TEX.rock, 0xffffff, 0.2),
+  wood: worldMat(TEX.wood, 0xffffff, 1.2),
+  marble: mat(0xf1ebde),
+  dark: mat(0x1c150e),
+  veil: mat(0x2c3a70),
+  gold: new THREE.MeshPhongMaterial({ color: 0xd9b23c, specular: 0xfff0b0, shininess: 70, emissive: 0x2a1f00 }),
+  water: new THREE.MeshPhongMaterial({ color: 0x2e6b78, specular: 0xffffff, shininess: 140, transparent: true, opacity: 0.9 }),
+};
+const occupied = [];   // prostokąty, na których nie stawiamy domów
+
+function box(w, h, d, m, x, z, y = ground(x, z), occupy = true) {
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), typeof m === 'number' ? mat(m) : m);
+  mesh.position.set(x, y + h / 2, z);
+  scene.add(mesh);
+  if (occupy) occupied.push({ x1: x - w / 2 - 2, x2: x + w / 2 + 2, z1: z - d / 2 - 2, z2: z + d / 2 + 2 });
+  return mesh;
+}
+function column(x, z, y, h, r = 0.5) {
+  const c = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.9, r, h, 12), M.marble);
+  c.position.set(x, y + h / 2, z);
+  scene.add(c);
+  box(r * 2.6, 0.4, r * 2.6, M.marble, x, z, y, false);          // baza
+  box(r * 2.6, 0.4, r * 2.6, M.marble, x, z, y + h - 0.4, false); // głowica
+}
+// wiele takich samych brył jednym wywołaniem rysowania (szybko na goglach)
+function instanced(geo, material, items) {
+  const im = new THREE.InstancedMesh(geo, material, items.length);
+  const o = new THREE.Object3D();
+  items.forEach(([x, y, z, ry = 0, sx = 1, sy = 1, sz = 1], i) => {
+    o.position.set(x, y, z); o.rotation.set(0, ry, 0); o.scale.set(sx, sy, sz); o.updateMatrix();
+    im.setMatrixAt(i, o.matrix);
+  });
+  scene.add(im);
+  return im;
+}
+
+// ---------- Teren ----------
+const groundGeo = new THREE.PlaneGeometry(1200, 1200, 300, 300);
+groundGeo.rotateX(-Math.PI / 2);
+const gp = groundGeo.attributes.position, gcol = new Float32Array(gp.count * 3);
+for (let i = 0; i < gp.count; i++) {
+  const x = gp.getX(i), z = gp.getZ(i);
+  gp.setY(i, ground(x, z));
+  // zieleńsze zbocza Góry Oliwnej i dno doliny, plamy jaśniejszej i ciemniejszej ziemi
+  const n = vnoise(x * 0.03, z * 0.03), n2 = vnoise(x * 0.17 + 9, z * 0.17);
+  const green = Math.min(1, smooth(100, 150, x) * 0.55 + Math.exp(-(((x - 98) / 10) ** 2)) * 0.5 + (n - 0.5) * 0.5 + smooth(250, 400, Math.hypot(x, z)) * 0.3);
+  const k = 0.86 + 0.22 * n2;
+  gcol.set([lerp(1.0, 0.8, green) * k, lerp(0.96, 0.86, green) * k, lerp(0.9, 0.64, green) * k], i * 3);
+}
+groundGeo.setAttribute('color', new THREE.BufferAttribute(gcol, 3));
+groundGeo.computeVertexNormals();
+const groundMat = worldMat(TEX.ground, 0xffffff, 1 / 7, 0.5);
+groundMat.vertexColors = true;
+scene.add(new THREE.Mesh(groundGeo, groundMat));
+
+// ---------- Mury miejskie z basztami i blankami ----------
+const crenels = [];
+for (let i = 0; i < WALL.length; i++) {
+  const [ax, az] = WALL[i], [bx, bz] = WALL[(i + 1) % WALL.length];
+  const mx = (ax + bx) / 2, mz = (az + bz) / 2, len = Math.hypot(bx - ax, bz - az), rot = -Math.atan2(bz - az, bx - ax);
+  const bottom = Math.min(ground(ax, az), ground(bx, bz), ground(mx, mz)) - 2;
+  const top = ax === 82 && bx === 82 ? PLAT.y + 3 : Math.max(ground(ax, az), ground(bx, bz), ground(mx, mz)) + 8;
+  box(len + 3, top - bottom, 3, M.wall, mx, mz, bottom, false).rotation.y = rot;
+  const n = Math.floor(len / 2.4);
+  for (let k = 0; k < n; k++) { const t = (k + 0.5) / n; crenels.push([lerp(ax, bx, t), top, lerp(az, bz, t), rot]); }
+  const tt = top - bottom + 4;
+  box(7, tt, 7, M.wall, ax, az, bottom, false);
+  for (const [dx, dz] of [[-3, -3], [3, -3], [-3, 3], [3, 3], [0, -3], [0, 3], [-3, 0], [3, 0]]) crenels.push([ax + dx, bottom + tt, az + dz, 0]);
+}
+instanced(new THREE.BoxGeometry(1.2, 1.4, 3.2).translate(0, 0.7, 0), M.wall, crenels);
+
+// ---------- Plac świątynny ----------
+box(PLAT.x2 - PLAT.x1, PLAT.y + 4, PLAT.z2 - PLAT.z1, M.platform, (PLAT.x1 + PLAT.x2) / 2, (PLAT.z1 + PLAT.z2) / 2, -4);
+for (let i = 0; i < 7; i++) {
+  const z = STAIRS.z1 + (i + 0.5) * 2, x = (STAIRS.x1 + STAIRS.x2) / 2;
+  box(STAIRS.x2 - STAIRS.x1, floorY(x, z) + 2, 2, M.stone, x, z, -2);
+}
+const P = PLAT.y;
+// krużganek królewski wzdłuż południowej krawędzi
+box(54, 1.2, 7, M.stone, 52.5, 16, P + 8, false);
+for (let x = 27; x <= 78; x += 4.25) { column(x, 18.8, P, 8); column(x, 13.2, P, 8); }
+// krużganki wzdłuż pozostałych krawędzi
+box(1.2, 1, 56, M.stone, 27.5, -10, P + 6, false);
+for (let z = -37; z <= 14; z += 4.25) column(28, z, P, 6, 0.4);
+// dziedziniec wewnętrzny (wejście od wschodu przez bramę Nikanora)
+box(28, 5, 1.5, M.stone, 58.5, -22, P, false);
+box(28, 5, 1.5, M.stone, 58.5, 6, P, false);
+box(1.5, 5, 28, M.stone, 45, -8, P, false);
+box(1.5, 5, 10, M.stone, 72, -17, P, false);
+box(1.5, 5, 10, M.stone, 72, 1, P, false);
+box(1.8, 1.2, 9, M.stone, 72, -8, P + 5, false);
+const bronze = new THREE.MeshPhongMaterial({ color: 0x9c6b30, specular: 0xffd08a, shininess: 50 });
+for (const z of [-11.3, -4.7]) { const door = box(0.2, 5, 2.4, bronze, 72.9, z, P, false); door.rotation.y = z < -8 ? 0.9 : -0.9; }
+// przybytek: korpus, szerszy i wyższy przedsionek, złote zwieńczenia, zasłona w wejściu
+box(16, 16, 10, M.temple, 52, -8, P, false);
+box(4, 22, 20, M.temple, 62, -8, P, false);
+box(4.6, 0.9, 20.6, M.gold, 62, -8, P + 22, false);
+box(16.4, 0.7, 10.4, M.gold, 52, -8, P + 16, false);
+box(0.3, 10, 6.4, M.gold, 64, -8, P, false);          // złota rama wejścia
+box(0.4, 9.4, 5, M.veil, 64.05, -8, P, false);        // zasłona
+box(0.5, 0.6, 7, M.gold, 64.1, -8, P + 10.6, false);  // złota winorośl nad wejściem
+const spikes = [];
+for (let z = -17.8; z <= 1.8; z += 1.1) for (const x of [60.2, 63.8]) spikes.push([x, P + 22.9, z]);
+for (let x = 44.5; x <= 59.5; x += 1.2) for (const z of [-12.6, -3.4]) spikes.push([x, P + 16.7, z]);
+instanced(new THREE.ConeGeometry(0.08, 0.9, 5).translate(0, 0.45, 0), M.gold, spikes);
+// ołtarz z rampą
+box(7, 3.5, 7, M.temple, 68, -8, P, false);
+const ramp = box(2.5, 0.6, 7, M.temple, 68, -0.5, P + 1.5, false);
+ramp.rotation.x = -0.48;
+box(1.2, 0.5, 1.2, mat(0x2b2b2b), 68, -8, P + 3.5, false);   // popiół na ołtarzu
+
+// ---------- Twierdza Antonia ----------
+box(18, 14, 14, M.wall, 18, -47);
+for (const [dx, dz] of [[-8, -6], [8, -6], [-8, 6], [8, 6]]) box(4, dx > 0 && dz > 0 ? 24 : 20, 4, M.wall, 18 + dx, -47 + dz, ground(18, -47), false);
+
+// ---------- Sadzawka Betesda: dwa baseny i krużganki ----------
+const gB = ground(45, -60);
+box(24, 1, 12, M.stone, 45, -60, gB - 0.5);
+for (const x of [39.5, 50.5]) box(10, 0.4, 10, M.water, x, -60, gB + 0.2, false);
+for (let x = 34; x <= 56; x += 5.5) for (const z of [-66, -54]) column(x, z, ground(x, z), 5, 0.35);
+for (const z of [-66, -54]) box(24, 0.8, 1.6, M.stone, 45, z, gB + 5, false);
+
+// ---------- Pałac Heroda i trzy wieże ----------
+box(30, 8, 20, M.stone, -82, -30);
+box(31, 0.6, 21, M.wall, -82, -30, ground(-82, -30) + 8, false);
+box(7, 22, 7, M.wall, -100, -45, ground(-100, -45), false);
+box(8, 26, 8, M.wall, -100, -33, ground(-100, -33), false);
+box(6, 18, 6, M.wall, -92, -52, ground(-92, -52), false);
+for (let x = -94; x <= -70; x += 4) column(x, -19.5, ground(x, -19.5), 6, 0.35);
+
+// ---------- Wieczernik: dom piętrowy z zewnętrznymi schodami ----------
+box(10, 7, 8, M.house, -62, 52);
+const stair = box(1.5, 0.4, 9, M.stone, -56.2, 52.5, ground(-56, 52) + 3.3, false);
+stair.rotation.x = 0.7;
+for (const x of [-65, -62, -59]) box(1.2, 1.5, 0.2, M.dark, x, 47.95, ground(-62, 52) + 4.3, false);   // okna sali na piętrze
+box(1.3, 2.2, 0.2, M.dark, -62, 47.95, ground(-62, 52) - 0.1, false);   // drzwi
+box(10.4, 0.5, 8.4, M.stone, -62, 52, ground(-62, 52) + 7, false);      // gzyms dachu
+
+// ---------- Miasto Dawida: kamienna konstrukcja schodkowa ----------
+for (let i = 0; i < 4; i++) box(12 - i * 2.5, 2, 6, M.wall, 38, 74 - i * 1.2, ground(38, 74) + i * 2, i === 0);
+
+// ---------- Sadzawka Siloe ----------
+const gS = ground(32, 102);
+box(16, 1, 12, M.stone, 32, 102, gS - 0.5);
+box(13, 0.4, 9, M.water, 32, 102, gS + 0.2, false);
+for (let i = 0; i < 3; i++) box(16, 0.3, 0.8, M.stone, 32, 95.6 + i * 0.8, gS + 0.5 - i * 0.15, false);
+
+// ---------- Golgota: skała z trzema krzyżami, ogród z grobem ----------
+function rockGeo(r, seg, rough) {
+  const geo = new THREE.SphereGeometry(r, seg, Math.round(seg * 0.7));
+  const p = geo.attributes.position, v = new THREE.Vector3();
+  for (let i = 0; i < p.count; i++) {
+    v.fromBufferAttribute(p, i);
+    v.multiplyScalar(1 + rough * (vnoise(v.x * 0.5 + 5, v.z * 0.5 + v.y * 0.4) - 0.5));
+    p.setXYZ(i, v.x, v.y, v.z);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+const rock = new THREE.Mesh(rockGeo(7, 32, 0.45), M.rock);
+rock.scale.y = 0.6;
+rock.position.set(-132, ground(-132, -52), -52);
+scene.add(rock);
+for (const dx of [-3, 0, 3]) {
+  const top = ground(-132, -52) + 3.8, h = dx === 0 ? 5 : 4;
+  box(0.3, h, 0.3, M.wood, -132 + dx, -52, top, false);
+  box(2.2, 0.26, 0.26, M.wood, -132 + dx, -52, top + h - 1.3, false);
+}
+const tomb = new THREE.Mesh(rockGeo(5, 24, 0.35), M.rock);
+tomb.scale.set(1, 0.75, 0.9);
+tomb.position.set(-139, ground(-139, -30), -30);
+scene.add(tomb);
+box(0.6, 1.9, 1.3, M.dark, -134.4, -30, ground(-134.4, -30) - 0.1, false);
+const stone = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 1.2, 0.45, 24), M.rock);
+stone.rotation.z = Math.PI / 2;
+stone.position.set(-134.1, ground(-134.1, -27.4) + 1.2, -27.4);   // kamień odsunięty od wejścia
+scene.add(stone);
+
+// ---------- Domy: bryła, czasem piętro, drzwi i okna ----------
+const houses = [];
+const nearStop = (x, z, r) => STOPS.some(s => Math.hypot(x - s.pos[0], z - s.pos[1]) < r);
+const overlaps = (a, b) => a.x1 < b.x2 && a.x2 > b.x1 && a.z1 < b.z2 && a.z2 > b.z1;
+const houseRect = (h, m) => ({ x1: h.x - h.w / 2 - m, x2: h.x + h.w / 2 + m, z1: h.z - h.d / 2 - m, z2: h.z + h.d / 2 + m });
+for (let tries = 0; houses.length < 420 && tries < 20000; tries++) {
+  const h = { x: -100 + rnd() * 185, z: -70 + rnd() * 180, w: 4 + rnd() * 5, d: 4 + rnd() * 5, h: 3 + rnd() * 3.5, r: (rnd() - 0.5) * 0.15 };
+  if (!inPoly(h.x, h.z, WALL) || distToPolyEdge(h.x, h.z, WALL) < 5 + Math.max(h.w, h.d) / 2) continue;
+  if (nearStop(h.x, h.z, 14)) continue;   // mały plac wokół każdego przystanku
+  const rect = houseRect(h, 0);
+  if ([PLAT, STAIRS, ...occupied].some(o => overlaps(rect, o)) || houses.some(o => overlaps(rect, houseRect(o, 1)))) continue;
+  houses.push(h);
+}
+const bodies = [], uppers = [], parapets = [], openings = [];
+const v3 = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0);
+const at = (h, ox, oz) => v3.set(ox, 0, oz).applyAxisAngle(UP, h.r).add({ x: h.x, y: 0, z: h.z });
+for (const h of houses) {
+  const g0 = ground(h.x, h.z), top = g0 + h.h;
+  bodies.push([h.x, g0 - 1, h.z, h.r, h.w, h.h + 1, h.d]);
+  parapets.push([h.x, top, h.z, h.r, h.w + 0.2, 0.5, h.d + 0.2]);
+  if (rnd() < 0.4) {   // izba na dachu
+    const p = at(h, h.w * 0.22, h.d * 0.22);
+    uppers.push([p.x, top, p.z, h.r, h.w * 0.5, 2.8, h.d * 0.5]);
+  }
+  const side = (rnd() * 4) | 0, half = side % 2 ? h.w / 2 + 0.04 : h.d / 2 + 0.04, sign = side < 2 ? 1 : -1;
+  const ox = side % 2 ? sign * half : 0, oz = side % 2 ? 0 : sign * half, rot = h.r + (side % 2 ? Math.PI / 2 : 0);
+  let p = at(h, ox, oz);
+  openings.push([p.x, g0 - 0.2, p.z, rot, 1.0, 2.1, 0.12]);   // drzwi
+  if (h.h > 3.6) {
+    const lat = side % 2 ? [0, 1.6] : [1.6, 0];
+    p = at(h, ox + lat[0], oz + lat[1]);
+    openings.push([p.x, top - 1.6, p.z, rot, 0.6, 0.7, 0.12]);   // okno
+  }
+}
+const unit = () => new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
+const houseMesh = instanced(unit(), M.house, bodies);
+houses.forEach((h, i) => houseMesh.setColorAt(i, new THREE.Color().setHSL(0.1, 0.18 + rnd() * 0.15, 0.82 + rnd() * 0.12)));
+instanced(unit(), M.house, uppers);
+instanced(unit(), M.stone, parapets);
+instanced(unit(), M.dark, openings);
+
+// ---------- Drzewa: oliwki i cyprysy ----------
+function painted(geo, hex, jitter) {
+  geo = geo.index ? geo.toNonIndexed() : geo;
+  const c = new THREE.Color(hex), n = geo.attributes.position.count, arr = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) { const j = 1 + (rnd() - 0.5) * jitter; arr.set([c.r * j, c.g * j, c.b * j], i * 3); }
+  geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+  return geo;
+}
+const BARK = 0x5a4632, OLIVE_LEAF = 0x7d8a5f;
+const oliveGeo = mergeGeometries([
+  painted(new THREE.CylinderGeometry(0.16, 0.34, 1.9, 7).translate(0, 0.95, 0).rotateZ(0.14), BARK, 0.2),
+  painted(new THREE.CylinderGeometry(0.07, 0.13, 1.4, 5).translate(0, 0.7, 0).rotateZ(-0.8).translate(0.15, 1.5, 0), BARK, 0.2),
+  painted(new THREE.CylinderGeometry(0.07, 0.13, 1.3, 5).translate(0, 0.65, 0).rotateX(0.8).translate(0, 1.5, 0.1), BARK, 0.2),
+  ...[[0.8, 2.5, 0.1, 1.0], [-0.6, 2.4, -0.3, 0.95], [0, 3.0, -0.1, 1.05], [0.15, 2.4, 0.9, 0.85], [-0.4, 2.8, 0.6, 0.8]].map(([x, y, z, r]) =>
+    painted(new THREE.IcosahedronGeometry(r, 1).scale(1.25, 0.75, 1.25).translate(x, y, z), OLIVE_LEAF, 0.35)),
+]);
+const cypressGeo = mergeGeometries([
+  painted(new THREE.CylinderGeometry(0.1, 0.14, 1, 6).translate(0, 0.5, 0), BARK, 0.2),
+  painted(new THREE.CylinderGeometry(0.05, 0.75, 6.5, 9, 3).translate(0, 4.0, 0), 0x2f4a2b, 0.3),
+  painted(new THREE.SphereGeometry(0.75, 9, 5, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2).translate(0, 0.75, 0), 0x2f4a2b, 0.3),
+]);
+const treeMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+const olives = [], cypresses = [];
+const addTree = (list, x, z, s) => list.push([x, ground(x, z) - 0.1, z, rnd() * 6.28, s, s * (0.9 + rnd() * 0.2), s]);
+for (let i = 0; i < 200; i++) {
+  const x = 106 + rnd() * 90, z = -90 + rnd() * 160;
+  if (!nearStop(x, z, 4) && !(x > 122 && x < 180 && Math.abs(z + 10) < 22)) addTree(olives, x, z, 0.8 + rnd() * 0.6);   // widok z Góry Oliwnej
+}
+for (let i = 0; i < 45; i++) {
+  const x = 108 + rnd() * 26, z = -38 + rnd() * 26;
+  if (!nearStop(x, z, 4)) addTree(olives, x, z, 0.9 + rnd() * 0.5);
+}
+for (let i = 0; i < 14; i++) addTree(olives, -150 + rnd() * 25, -40 + rnd() * 25, 0.8 + rnd() * 0.4);
+for (let i = 0; i < 60; i++) {   // dalekie wzgórza na zachodzie i południu
+  const a = rnd() * Math.PI + Math.PI / 2, r = 170 + rnd() * 120;
+  addTree(olives, Math.cos(a) * r, Math.sin(a) * r * 0.8, 0.9 + rnd() * 0.5);
+}
+for (let tries = 0; cypresses.length < 45 && tries < 4000; tries++) {   // cyprysy w ogrodach miasta
+  const x = -95 + rnd() * 175, z = -65 + rnd() * 170, rect = { x1: x - 1, x2: x + 1, z1: z - 1, z2: z + 1 };
+  if (!inPoly(x, z, WALL) || distToPolyEdge(x, z, WALL) < 4 || nearStop(x, z, 6)) continue;
+  if ([PLAT, STAIRS, ...occupied].some(o => overlaps(rect, o)) || houses.some(h => overlaps(rect, houseRect(h, 0.5)))) continue;
+  addTree(cypresses, x, z, 0.8 + rnd() * 0.5);
+}
+for (let i = 0; i < 25; i++) {
+  const x = 108 + rnd() * 60, z = -80 + rnd() * 150;
+  if (!(x > 122 && Math.abs(z + 10) < 25)) addTree(cypresses, x, z, 0.9 + rnd() * 0.4);   // widok z Góry Oliwnej
+}
+for (const [x, z] of [[-128, -36], [-131, -24], [-145, -27], [-126, -63]]) addTree(cypresses, x, z, 1.1);
+instanced(oliveGeo, treeMat, olives);
+instanced(cypressGeo, treeMat, cypresses);
+
+// wszystko powyżej rzuca i przyjmuje cienie
+scene.traverse(o => { if (o.isMesh && o !== sky) { o.castShadow = o.receiveShadow = true; } });
+
+// ---------- Napisy nad przystankami i tablica z opisem ----------
+function wrap(ctx, text, maxW) {
+  const lines = []; let line = '';
+  for (const word of text.split(' ')) {
+    const test = line ? line + ' ' + word : word;
+    if (ctx.measureText(test).width > maxW && line) { lines.push(line); line = word; } else line = test;
+  }
+  return [...lines, line];
+}
+for (const s of STOPS) {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 96;
+  const g = c.getContext('2d');
+  g.fillStyle = 'rgba(59,47,30,.8)'; g.beginPath(); g.roundRect(0, 0, 512, 96, 24); g.fill();
+  g.fillStyle = '#fdf6e3'; g.font = 'bold 50px Trebuchet MS, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(s.name, 256, 50, 490);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, fog: false, toneMapped: false }));
+  label.scale.set(8, 1.5, 1);
+  label.position.set(s.look[0], floorY(...s.look) + 14, s.look[1]);
+  scene.add(label);
+  const marker = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 0.6, 0.08, 24), new THREE.MeshBasicMaterial({ color: 0xd9b23c, toneMapped: false }));
+  marker.position.set(s.pos[0], floorY(...s.pos) + 0.05, s.pos[1]);
+  scene.add(marker);
+}
+
+const panelCanvas = document.createElement('canvas'); panelCanvas.width = 1024; panelCanvas.height = 640;
+const panelTex = new THREE.CanvasTexture(panelCanvas);
+panelTex.colorSpace = THREE.SRGBColorSpace;
+const panel = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 1.5), new THREE.MeshBasicMaterial({ map: panelTex, transparent: true, fog: false, toneMapped: false }));
+panel.visible = false;
+scene.add(panel);
+let panelStop = -1;
+function drawPanel(i) {
+  const s = STOPS[i], g = panelCanvas.getContext('2d');
+  g.clearRect(0, 0, 1024, 640);
+  g.fillStyle = 'rgba(253,246,227,.95)'; g.strokeStyle = '#8a6d3b'; g.lineWidth = 8;
+  g.beginPath(); g.roundRect(4, 4, 1016, 632, 36); g.fill(); g.stroke();
+  g.fillStyle = '#3b2f1e'; g.font = 'bold 58px Trebuchet MS, sans-serif';
+  g.fillText(`${i + 1}/${STOPS.length}  ${s.name}`, 44, 90, 940);
+  g.font = '36px Trebuchet MS, sans-serif';
+  wrap(g, s.text, 936).forEach((l, n) => g.fillText(l, 44, 160 + n * 46));
+  g.fillStyle = '#8a6d3b'; g.font = 'italic 34px Trebuchet MS, sans-serif';
+  g.fillText(s.ref, 44, 600);
+  panelTex.needsUpdate = true;
+}
+
+// ---------- Ruch ----------
+let current = 0;
+const v = new THREE.Vector3(), v2 = new THREE.Vector3(), q = new THREE.Euler();
+const headYaw = () => q.setFromQuaternion(camera.quaternion, 'YXZ').y;
+function goTo(i) {
+  current = (i + STOPS.length) % STOPS.length;
+  const s = STOPS[current], dx = s.look[0] - s.pos[0], dz = s.look[1] - s.pos[1];
+  const inVR = renderer.xr.isPresenting;
+  player.rotation.y = Math.atan2(-dx, -dz) - (inVR ? headYaw() : 0);
+  if (!inVR) camera.rotation.x = 0;
+  // ustaw tak, żeby głowa (a nie środek pokoju VR) była na przystanku
+  v.set(inVR ? camera.position.x : 0, 0, inVR ? camera.position.z : 0).applyAxisAngle(THREE.Object3D.DEFAULT_UP, player.rotation.y);
+  player.position.set(s.pos[0] - v.x, 0, s.pos[1] - v.z);
+}
+function turn(a) {
+  camera.getWorldPosition(v);
+  player.rotation.y += a;
+  player.updateMatrixWorld(true);
+  camera.getWorldPosition(v2);
+  player.position.x += v.x - v2.x;
+  player.position.z += v.z - v2.z;
+}
+
+for (let i = 0; i < 2; i++) {
+  const c = renderer.xr.getController(i);
+  c.addEventListener('select', () => goTo(current + 1));
+  c.add(new THREE.Mesh(new THREE.SphereGeometry(0.03, 12, 8), new THREE.MeshBasicMaterial({ color: 0xd9b23c })));
+  player.add(c);
+}
+renderer.xr.addEventListener('sessionstart', () => goTo(current));
+renderer.xr.addEventListener('sessionend', () => { camera.position.set(0, 1.6, 0); camera.rotation.set(0, 0, 0); goTo(current); });
+
+const keys = {};
+addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (e.code === 'KeyN' || e.code === 'Space') goTo(current + 1);
+  if (e.code === 'KeyP') goTo(current - 1);
+});
+addEventListener('keyup', e => { keys[e.code] = false; });
+document.getElementById('next').onclick = () => goTo(current + 1);
+document.getElementById('prev').onclick = () => goTo(current - 1);
+let drag = null;
+renderer.domElement.addEventListener('pointerdown', e => { drag = [e.clientX, e.clientY]; });
+addEventListener('pointerup', () => { drag = null; });
+addEventListener('pointermove', e => {
+  if (!drag || renderer.xr.isPresenting) return;
+  player.rotation.y += (e.clientX - drag[0]) * 0.004;
+  camera.rotation.x = Math.max(-1.2, Math.min(1.2, camera.rotation.x + (e.clientY - drag[1]) * 0.004));
+  drag = [e.clientX, e.clientY];
+});
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+const SPEED = 5;
+let turnLatch = false;
+const backLatch = {};
+const clock = new THREE.Clock();
+function move(fwd, side, dt) {
+  camera.getWorldDirection(v); v.y = 0; v.normalize();
+  player.position.x += (v.x * fwd - v.z * side) * SPEED * dt;
+  player.position.z += (v.z * fwd + v.x * side) * SPEED * dt;
+}
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.1);
+  const session = renderer.xr.getSession();
+  if (session) {
+    for (const src of session.inputSources) {
+      const gp = src.gamepad;
+      if (!gp || gp.axes.length < 4) continue;
+      const ax = gp.axes[2], ay = gp.axes[3];
+      if (src.handedness === 'left') {
+        if (Math.hypot(ax, ay) > 0.15) move(-ay, ax, dt);
+      } else {
+        if (Math.abs(ax) > 0.7 && !turnLatch) turn(ax > 0 ? -Math.PI / 6 : Math.PI / 6);
+        turnLatch = Math.abs(ax) > 0.5;
+      }
+      const back = !!gp.buttons[5]?.pressed;   // Y (lewy) lub B (prawy)
+      if (back && !backLatch[src.handedness]) goTo(current - 1);
+      backLatch[src.handedness] = back;
+    }
+  } else {
+    const f = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0);
+    const s = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
+    if (f || s) move(f, s, dt);
+  }
+  camera.getWorldPosition(v);
+  player.position.y = floorY(v.x, v.z);
+
+  // tablica najbliższego przystanku
+  let best = -1, bestD = 12;
+  STOPS.forEach((s, i) => { const d = Math.hypot(v.x - s.pos[0], v.z - s.pos[1]); if (d < bestD) { bestD = d; best = i; } });
+  panel.visible = best >= 0;
+  if (best >= 0) {
+    if (best !== panelStop) { drawPanel(best); panelStop = best; current = best; }
+    const s = STOPS[best], dx = s.look[0] - s.pos[0], dz = s.look[1] - s.pos[1], n = Math.hypot(dx, dz);
+    panel.position.set(s.pos[0] + dx / n * 2.6 - dz / n * 1.2, floorY(...s.pos) + 1.55, s.pos[1] + dz / n * 2.6 + dx / n * 1.2);
+    panel.lookAt(v.x, panel.position.y, v.z);
+  }
+  renderer.render(scene, camera);
+});
+goTo(0);
+</script>
+</body>
+</html>
