@@ -27,6 +27,8 @@
   <h1>Jerozolima ok. 30 r. n.e.</h1>
   <div><b>Komputer:</b> WASD lub strzałki – chodzenie, przeciągnij myszą – rozglądanie, N – następne miejsce.</div>
   <div><b>Gogle:</b> lewa gałka – chodzenie, prawa – obrót, spust lub szczypnięcie – następne miejsce, B/Y – poprzednie.</div>
+  <div><b>Zadanie:</b> na każdym przystanku znajdź przedmiot (świeci złotym światłem) i podejdź do niego. Przy postaciach pojawią się ich imiona.</div>
+  <div id="score">Znalezione przedmioty: 0/10</div>
   <button id="prev" type="button">◀ Poprzednie</button><button id="next" type="button">Następne ▶</button>
 </div>
 <script type="module">
@@ -118,11 +120,12 @@ renderer.setSize(innerWidth, innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 0.9;
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;   // gładkie krawędzie cieni
 renderer.shadowMap.autoUpdate = false;   // świat się nie rusza: cienie liczymy raz, potem są za darmo
 renderer.shadowMap.needsUpdate = true;
 renderer.xr.enabled = true;
-renderer.xr.setFoveation(1);
+renderer.xr.setFoveation(0.2);        // mocna foveacja dawała pikselozę na brzegach obrazu
+renderer.xr.setFramebufferScaleFactor(1.25);   // ostrzejszy obraz w goglach
 document.body.appendChild(renderer.domElement);
 document.body.appendChild(VRButton.createButton(renderer));
 
@@ -571,6 +574,239 @@ instanced(cypressGeo, treeMat, cypresses);
 // wszystko powyżej rzuca i przyjmuje cienie
 scene.traverse(o => { if (o.isMesh && o !== sky) { o.castShadow = o.receiveShadow = true; } });
 
+// ---------- Postacie: Jezus, apostołowie i inni (dodane po cieniach: same nie rzucają cienia, bo cienie liczymy raz) ----------
+function limb(a, b, r1, r2) {   // walec od punktu a do b
+  const A = new THREE.Vector3(...a), B = new THREE.Vector3(...b), d = B.clone().sub(A);
+  return new THREE.CylinderGeometry(r2, r1, d.length(), 14).applyQuaternion(new THREE.Quaternion().setFromUnitVectors(UP, d.normalize()))
+    .translate(...A.add(B).multiplyScalar(0.5).toArray());
+}
+const HANDS = {   // dłonie względem wysokości ramion: [x, y, z] prawa, lewa
+  stand: [[0.27, -0.58, 0.06], [-0.27, -0.58, 0.06]],
+  teach: [[0.36, 0.2, 0.22], [-0.24, -0.42, 0.22]],
+  pray:  [[0.035, -0.12, 0.27], [-0.035, -0.12, 0.27]],
+  carry: [[0.2, -0.28, 0.27], [-0.2, -0.28, 0.27]],
+  bless: [[0.46, -0.2, 0.16], [-0.46, -0.2, 0.16]],
+  sit:   [[0.17, -0.3, 0.42], [-0.17, -0.3, 0.42]],
+};
+const SKIN = 0xb38461, SANDAL = 0x4a3524;
+const geoCache = {};
+function personGeo(o, pose) {
+  const key = o.name + pose;
+  if (geoCache[key]) return geoCache[key];
+  const parts = [], P = (g, c, j = 0.05) => parts.push(painted(g, c, j));
+  const sit = pose === 'sit', kneel = pose === 'kneel', u = sit ? 0.58 : kneel ? 0.85 : 1.3;   // u = wysokość ramion
+  const hands = HANDS[kneel ? 'pray' : pose];
+  P(new THREE.CylinderGeometry(0.17, sit || kneel ? 0.25 : 0.3, u, 20, 3).translate(0, u / 2, 0), o.robe);
+  if (sit) P(limb([0, 0.14, 0.05], [0, 0.14, 0.62], 0.15, 0.13), o.robe);           // nogi do przodu
+  if (kneel) P(limb([0, 0.15, 0.02], [0, 0.12, -0.36], 0.2, 0.15), o.robe);         // nogi pod sobą
+  if (!sit && !kneel) for (const x of [0.08, -0.08]) P(new THREE.BoxGeometry(0.085, 0.05, 0.2).translate(x, 0.025, 0.14), SANDAL);
+  else if (sit) for (const x of [0.07, -0.07]) P(new THREE.BoxGeometry(0.08, 0.16, 0.06).translate(x, 0.1, 0.72), SANDAL);
+  const mH = u * 0.88;   // płaszcz przez plecy i lewe ramię
+  P(new THREE.CylinderGeometry(0.2, sit || kneel ? 0.27 : 0.32, mH, 24, 2, true, Math.PI * 0.35, Math.PI * 1.35).translate(0, u - mH / 2, 0), o.mantle);
+  P(new THREE.SphereGeometry(0.21, 24, 12).scale(1.15, 0.55, 0.85).translate(0, u, 0), o.mantle);
+  if (!sit && !kneel) P(new THREE.CylinderGeometry(0.19, 0.195, 0.06, 20).translate(0, u - 0.4, 0), 0x5a4632);   // pas
+  // ręce: rękaw w kolorze szaty, dłoń
+  hands.forEach(([x, y, z], i) => {
+    const s = [i ? -0.22 : 0.22, u - 0.04, 0], h = [x, u + y, z];
+    P(limb(s, h, 0.075, 0.055), i ? o.mantle : o.robe);
+    P(new THREE.SphereGeometry(0.045, 14, 10).scale(0.9, 1.1, 0.8).translate(...h), SKIN, 0.02);
+  });
+  // głowa
+  P(new THREE.CylinderGeometry(0.05, 0.06, 0.14, 14).translate(0, u + 0.1, 0), SKIN, 0.02);
+  P(new THREE.SphereGeometry(0.105, 28, 20).scale(0.92, 1.12, 1).translate(0, u + 0.27, 0), SKIN, 0.02);
+  P(new THREE.SphereGeometry(0.03, 12, 8).scale(0.7, 1, 1).translate(0, u + 0.26, 0.1), SKIN, 0.02);   // nos
+  for (const x of [0.036, -0.036]) P(new THREE.SphereGeometry(0.012, 12, 8).translate(x, u + 0.3, 0.092), 0x2a1d14, 0);
+  if (o.cloth) {
+    P(new THREE.SphereGeometry(0.128, 28, 14, 0, Math.PI * 2, 0, Math.PI * 0.6).scale(1, 1.1, 1.05).translate(0, u + 0.29, -0.012), o.cloth);
+    P(new THREE.CylinderGeometry(0.12, 0.2, 0.34, 24, 1, true, Math.PI * 0.55, Math.PI * 0.9).translate(0, u + 0.13, -0.01), o.cloth);
+  } else {
+    P(new THREE.SphereGeometry(0.116, 28, 14, 0, Math.PI * 2, 0, Math.PI * 0.55).scale(0.95, 1.1, 1.05).translate(0, u + 0.285, -0.015), o.hair);
+    P(new THREE.SphereGeometry(0.1, 20, 14).scale(1.05, 1.35, 0.6).translate(0, u + 0.2, -0.07), o.hair);   // włosy do ramion
+  }
+  if (o.beard) P(new THREE.SphereGeometry(0.085, 20, 14).scale(1, 1.2, 0.75).translate(0, u + 0.19, 0.045), o.hair);
+  if (pose === 'carry') P(limb([-0.42, u - 0.22, 0.3], [0.42, u - 0.22, 0.3], 0.09, 0.09), 0xc8b07a);   // zwinięte łoże
+  return (geoCache[key] = mergeGeometries(parts));
+}
+
+const APOSTLES = [
+  { name: 'Piotr', robe: 0x6f7f9a, mantle: 0xc9a24a, hair: 0x8f8a80, beard: true },
+  { name: 'Andrzej', robe: 0x7a6a4f, mantle: 0x4f6b4a, hair: 0x6b4a2f, beard: true },
+  { name: 'Jakub Starszy', robe: 0xb8a888, mantle: 0x7a3b2e, hair: 0x3b2a1e, beard: true },
+  { name: 'Jan', robe: 0xd8cfb8, mantle: 0x3f6e3a, hair: 0x5a3a22, beard: false },
+  { name: 'Filip', robe: 0x9a8a6a, mantle: 0x6a4f7a, hair: 0x2e2018, beard: true },
+  { name: 'Bartłomiej', robe: 0xa59a80, mantle: 0x8a5a2b, hair: 0x2b1f16, beard: true },
+  { name: 'Tomasz', robe: 0x6e5a44, mantle: 0xb07a3a, hair: 0x3a2a1c, beard: true },
+  { name: 'Mateusz', robe: 0xcfc3a3, mantle: 0x2f5a6e, hair: 0x4a3422, beard: true },
+  { name: 'Jakub Młodszy', robe: 0x8a7c60, mantle: 0x6a6a5a, hair: 0x2a1e14, beard: true, cloth: 0xd8d0bc },
+  { name: 'Tadeusz', robe: 0xb5a17e, mantle: 0x5e3a2e, hair: 0x40301f, beard: true },
+  { name: 'Szymon', robe: 0x7c6e58, mantle: 0x9c5b3a, hair: 0x5c5248, beard: true, cloth: 0xc9b99a },
+  { name: 'Judasz', robe: 0x8c7a52, mantle: 0x6b5a2a, hair: 0x2a1d12, beard: true },
+];
+const PEOPLE = Object.fromEntries([...APOSTLES,
+  { name: 'Jezus', robe: 0xece4d2, mantle: 0x8e2b25, hair: 0x4a3020, beard: true, halo: true },
+  { name: 'Jezus zmartwychwstały', robe: 0xf6f3ec, mantle: 0xfbf9f4, hair: 0x4a3020, beard: true, halo: true },
+  { name: 'Maria Magdalena', robe: 0x8a6a6a, mantle: 0x2f4f8a, hair: 0x3a2618, beard: false, cloth: 0x3a5a9a },
+  { name: 'Uzdrowiony', robe: 0x9c8f78, mantle: 0x7a6a50, hair: 0x3a2a1c, beard: true },
+  { name: 'Niewidomy', robe: 0x8f8070, mantle: 0x6a5a48, hair: 0x2e2219, beard: true },
+].map(p => [p.name, p]));
+const TWELVE = APOSTLES.map(a => a.name);
+
+// pozycje na przystanku: [do przodu, w prawo] w metrach od miejsca, gdzie stajesz
+function local(s, f, r) {
+  const dx = s.look[0] - s.pos[0], dz = s.look[1] - s.pos[1], n = Math.hypot(dx, dz), fx = dx / n, fz = dz / n;
+  return [s.pos[0] + fx * f - fz * r, s.pos[1] + fz * f + fx * r];
+}
+const W = (name, pose, at, face = 'p') => ({ name, pose, at, face });
+function arc(names, pose, c, R, a0, a1, face = c) {   // kąt 0 = dalej od ciebie, 90 = w prawo
+  return names.map((n, i) => {
+    const a = (a0 + (a1 - a0) * (names.length > 1 ? i / (names.length - 1) : 0.5)) * Math.PI / 180;
+    return W(n, pose, [c[0] + Math.cos(a) * R, c[1] + Math.sin(a) * R], face);
+  });
+}
+const TABLE = [5, -2.4];
+const SCENES = {
+  0: [W('Jezus', 'stand', [4, -3.5], 'l'), ...arc(TWELVE.slice(0, 6), 'stand', [4, -3.5], 2, 190, 340, 'l'), ...arc(TWELVE.slice(6), 'stand', [4, -3.5], 3.3, 200, 330, 'l')],
+  1: [W('Jezus', 'kneel', [6.5, -2.5], [7.5, -5.5]), W('Piotr', 'sit', [2.6, -3.6]), W('Jakub Starszy', 'sit', [2.2, -4.8]), W('Jan', 'sit', [3.4, -5.3])],
+  2: [W('Jezus', 'teach', [5, -3]), ...arc(TWELVE, 'stand', [5, -3], 2.4, -110, 110)],
+  4: [W('Jezus', 'stand', [4.5, -2.8], [4.5, -1.3]), W('Uzdrowiony', 'carry', [4.5, -1.3], [4.5, -2.8]), ...arc(['Piotr', 'Jan', 'Andrzej'], 'stand', [4.5, -2.8], 1.5, 200, 290, [4.5, -1.3])],
+  6: [W('Jezus', 'sit', [TABLE[0] + 0.85, TABLE[1]], TABLE),
+      ...[['Jakub Starszy', 5.35, -5], ['Piotr', 5.35, -4.3], ['Jan', 5.35, -2.7], ['Andrzej', 5.35, -2], ['Filip', 4.2, -5.75], ['Bartłomiej', 4.8, -5.75],
+          ['Tomasz', 4.2, -1.25], ['Mateusz', 4.8, -1.25], ['Jakub Młodszy', 3.65, -4.8], ['Tadeusz', 3.65, -4], ['Szymon', 3.65, -3], ['Judasz', 3.65, -2.2]]
+        .map(([n, f, r]) => W(n, 'sit', [TABLE[0] + f - 4.5, TABLE[1] + r + 3.5], TABLE))],
+  8: [W('Niewidomy', 'kneel', [3.9, -0.8], 'l'), W('Jezus', 'stand', [3, -2.6], [3.9, -0.8]), ...arc(['Piotr', 'Jan', 'Tomasz', 'Mateusz'], 'stand', [3, -2.6], 1.6, 190, 290, [3.9, -0.8])],
+  9: [W('Jezus zmartwychwstały', 'bless', [8, -2.5]), W('Maria Magdalena', 'kneel', [7.6, -1.2], [8, -2.5])],
+};
+
+const personMat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });   // płaszcz to otwarta powłoka
+const blobGeo = new THREE.CircleGeometry(0.42, 32).rotateX(-Math.PI / 2);
+const blobMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.28, depthWrite: false });
+const haloMat = new THREE.MeshBasicMaterial({ color: 0xf2d36b, transparent: true, opacity: 0.75, side: THREE.DoubleSide, toneMapped: false });
+function nameLabel(text) {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 112;
+  const g = c.getContext('2d');
+  g.font = 'bold 60px Trebuchet MS, sans-serif';
+  const w = Math.min(500, g.measureText(text).width + 50);
+  g.fillStyle = 'rgba(59,47,30,.78)'; g.beginPath(); g.roundRect(256 - w / 2, 6, w, 100, 40); g.fill();
+  g.fillStyle = '#fdf6e3'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, 256, 58, 470);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, fog: false, toneMapped: false, depthTest: false }));
+  sp.scale.set(0.9, 0.2, 1); sp.renderOrder = 2;
+  return sp;
+}
+const figures = [];   // { mesh, label, baseYaw, jesus }
+// samosprawdzenie: promień z góry nie może trafić w nic wyższego niż podłoga (dach, ściana, drzewo)
+const solid = scene.children.filter(o => o.isMesh && o !== sky && o.material !== treeMat), ray = new THREE.Raycaster();
+const blocked = (x, z) => { ray.set(new THREE.Vector3(x, floorY(x, z) + 40, z), new THREE.Vector3(0, -1, 0)); const h = ray.intersectObjects(solid)[0]; return !!h && h.point.y > floorY(x, z) + 0.3; };
+for (const [si, list] of Object.entries(SCENES)) {
+  const s = STOPS[si];
+  for (const w of list) {
+    const o = PEOPLE[w.name], [x, z] = local(s, ...w.at), y = floorY(x, z);
+    const t = w.face === 'p' ? s.pos : w.face === 'l' ? s.look : local(s, ...w.face);
+    const mesh = new THREE.Mesh(personGeo(o, w.pose), personMat);
+    mesh.position.set(x, y, z);
+    mesh.rotation.y = Math.atan2(t[0] - x, t[1] - z);
+    mesh.receiveShadow = true;
+    const u = w.pose === 'sit' ? 0.58 : w.pose === 'kneel' ? 0.85 : 1.3;
+    if (o.halo) { const h = new THREE.Mesh(new THREE.RingGeometry(0.13, 0.155, 48), haloMat); h.position.set(0, u + 0.3, -0.1); mesh.add(h); }
+    const blob = new THREE.Mesh(blobGeo, blobMat); blob.position.y = 0.03; mesh.add(blob);
+    const label = nameLabel(w.name === 'Jezus zmartwychwstały' ? 'Jezus' : w.name);
+    label.position.set(x, y + u + 0.62, z); label.visible = false;
+    scene.add(mesh, label);
+    figures.push({ mesh, label, baseYaw: mesh.rotation.y, jesus: !!o.halo });
+    console.assert(!blocked(x, z), 'postać w budynku', w.name, si);
+  }
+}
+// stół Ostatniej Wieczerzy z chlebem i kubkami
+{
+  const s = STOPS[6], [x, z] = local(s, ...TABLE), y = floorY(x, z), dx = s.look[0] - s.pos[0], dz = s.look[1] - s.pos[1];
+  const table = new THREE.Group();
+  table.position.set(x, y, z); table.rotation.y = Math.atan2(dx, dz);
+  const top = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.08, 0.95), M.wood); top.position.y = 0.4; table.add(top);
+  for (const [lx, lz] of [[-1.6, -0.35], [1.6, -0.35], [-1.6, 0.35], [1.6, 0.35]]) {
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.38, 0.1), M.wood); leg.position.set(lx, 0.19, lz); table.add(leg);
+  }
+  const food = mergeGeometries([
+    ...[-1.1, 0.9].map(lx => painted(new THREE.SphereGeometry(0.11, 20, 12).scale(1.3, 0.5, 1.1).translate(lx, 0.47, 0.05), 0xb07a40, 0.1)),
+    ...[-1.5, -0.5, 0.5, 1.4].map(lx => painted(new THREE.CylinderGeometry(0.045, 0.035, 0.1, 16).translate(lx, 0.49, -0.2), 0x9a5a34, 0.05)),
+  ]);
+  table.add(new THREE.Mesh(food, treeMat));
+  table.traverse(m => { m.receiveShadow = true; });
+  scene.add(table);
+}
+
+// ---------- Zadania: na każdym przystanku znajdź przedmiot i podejdź do niego ----------
+const lathe = (pts, c) => painted(new THREE.LatheGeometry(pts.map(([a, b]) => new THREE.Vector2(a, b)), 32), c, 0.04);
+const ITEMS = {
+  palm: () => [painted(limb([0, -0.35, 0], [0, 0.45, 0], 0.02, 0.012), 0x6b5a2a),
+    ...Array.from({ length: 12 }, (_, i) => painted(new THREE.SphereGeometry(0.2, 16, 8).scale(0.32, 0.05, 1).rotateY(0).rotateX(-0.5)
+      .rotateY(i % 2 ? 0.25 : -0.25).translate((i % 2 ? 1 : -1) * 0.04, -0.15 + i * 0.05, 0).rotateY(i % 2 ? Math.PI / 2 : -Math.PI / 2), 0x5f8a3a, 0.15))],
+  lamp: () => [painted(new THREE.SphereGeometry(0.13, 28, 14).scale(1.35, 0.45, 0.95), 0xa8643a, 0.06),
+    painted(limb([0.12, 0.01, 0], [0.24, 0.03, 0], 0.035, 0.025), 0xa8643a),
+    painted(new THREE.SphereGeometry(0.03, 14, 10).scale(1, 1.9, 1).translate(0.25, 0.09, 0), 0xffc640, 0)],
+  coins: () => [-0.06, 0.06].map((x, i) => painted(new THREE.CylinderGeometry(0.07, 0.07, 0.014, 32).rotateX(Math.PI / 2).rotateY(i * 0.6).translate(x, 0, 0), 0xb0703a, 0.05)),
+  helmet: () => [painted(new THREE.SphereGeometry(0.17, 32, 12, 0, Math.PI * 2, 0, Math.PI / 2), 0x9a9c98, 0.05),
+    painted(new THREE.CylinderGeometry(0.2, 0.2, 0.02, 32).translate(0, 0, -0.03).scale(1, 1, 1.1), 0x9a9c98),
+    painted(new THREE.BoxGeometry(0.035, 0.12, 0.3).translate(0, 0.2, 0), 0xa02a20, 0.15)],
+  mat: () => [painted(limb([-0.42, 0, 0], [0.42, 0, 0], 0.1, 0.1), 0xc8b07a, 0.1),
+    ...[-0.25, 0.25].map(x => painted(new THREE.TorusGeometry(0.102, 0.012, 8, 32).rotateY(Math.PI / 2).translate(x, 0, 0), 0x6b4a2f))],
+  bowl: () => [lathe([[0, -0.07], [0.12, -0.07], [0.2, 0.02], [0.24, 0.08], [0.22, 0.08], [0.18, 0.02], [0, -0.04]], 0xa87a3a)],
+  cup: () => [lathe([[0, -0.15], [0.09, -0.15], [0.03, -0.12], [0.02, 0], [0.09, 0.04], [0.1, 0.16], [0.085, 0.16], [0.07, 0.05], [0, 0.04]], 0xd9b23c)],
+  sling: () => [painted(new THREE.SphereGeometry(0.06, 20, 12).scale(1.4, 0.45, 1), 0x6b4a2f),
+    painted(limb([0.08, 0, 0], [0.45, 0.02, 0.12], 0.008, 0.008), 0x8a6a40), painted(limb([-0.08, 0, 0], [-0.45, 0.02, 0.1], 0.008, 0.008), 0x8a6a40),
+    ...[0, 1, 2, 3, 4].map(i => painted(new THREE.IcosahedronGeometry(0.04, 2).translate(-0.12 + i * 0.06, -0.06, 0.16), 0x8f8a80, 0.15))],
+  jug: () => [lathe([[0, -0.2], [0.1, -0.2], [0.15, -0.1], [0.16, 0], [0.12, 0.12], [0.06, 0.18], [0.07, 0.24], [0.055, 0.24], [0, 0.2]], 0xb0683e),
+    painted(new THREE.TorusGeometry(0.07, 0.015, 10, 24, Math.PI).rotateZ(-Math.PI / 2).translate(0.13, 0.08, 0), 0xb0683e)],
+  linen: () => [painted(new THREE.BoxGeometry(0.5, 0.06, 0.34), 0xf0ece0, 0.04), painted(new THREE.BoxGeometry(0.24, 0.07, 0.2).translate(0.05, 0.065, 0), 0xf7f4ec, 0.04)],
+};
+const TASKS = [
+  { item: 'palm', at: [-6, 4], find: 'gałązkę palmową', done: 'Gałązka palmowa – nią witano Jezusa (J 12,13)' },
+  { item: 'lamp', at: [3, 6], find: 'lampkę oliwną', done: 'Lampka – „Czuwajcie i módlcie się” (Mt 26,41)' },
+  { item: 'coins', at: [4, 4.5], find: 'dwa pieniążki wdowy', done: 'Dwa pieniążki – wdowa dała wszystko (Mk 12,44)' },
+  { item: 'helmet', at: [-4, -5], find: 'hełm rzymskiego żołnierza', done: 'Hełm – „weźcie hełm zbawienia” (Ef 6,17)' },
+  { item: 'mat', at: [3, 5], find: 'łoże (matę) chorego', done: 'Łoże – „Wstań, weź swoje łoże i chodź” (J 5,8)' },
+  { item: 'bowl', at: [4, 5], find: 'misę Piłata', done: 'Misa – Piłat umył w niej ręce (Mt 27,24)' },
+  { item: 'cup', at: TABLE, lift: 0.62, find: 'kielich na stole', done: 'Kielich – „To czyńcie na moją pamiątkę” (Łk 22,19)' },
+  { item: 'sling', at: [-5, -4], find: 'procę Dawida', done: 'Proca – Dawid pokonał nią Goliata (1 Sm 17,49)' },
+  { item: 'jug', at: [6, 3], find: 'dzban na wodę', done: 'Dzban – „Idź, obmyj się w sadzawce Siloe” (J 9,7)' },
+  { item: 'linen', at: [10, 2], find: 'płótna z pustego grobu', done: 'Płótna – grób jest pusty! (J 20,5-7)' },
+];
+console.assert(TASKS.length === STOPS.length, 'jedno zadanie na przystanek');
+const beamMat = new THREE.MeshBasicMaterial({ color: 0xffd76a, transparent: true, opacity: 0.16, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+const beamGeo = new THREE.CylinderGeometry(0.35, 0.35, 3, 32, 1, true).translate(0, 1.5, 0);
+TASKS.forEach((t, i) => {
+  const s = STOPS[i], [x, z] = local(s, ...t.at), y = floorY(x, z);
+  t.x = x; t.z = z; t.y = y + (t.lift ?? 0.55); t.found = false;
+  t.mesh = new THREE.Mesh(mergeGeometries(ITEMS[t.item]()), treeMat);
+  t.mesh.scale.setScalar(t.lift ? 1 : 1.8);
+  t.mesh.position.set(x, t.y, z);
+  t.beam = new THREE.Mesh(beamGeo, beamMat); t.beam.position.set(x, y, z);
+  scene.add(t.mesh, t.beam);
+  console.assert(i === 6 || !blocked(x, z), 'przedmiot w budynku', t.item);
+  // widać go z przystanku (żadna ściana nie zasłania)
+  const from = new THREE.Vector3(s.pos[0], floorY(...s.pos) + 1.2, s.pos[1]), to = new THREE.Vector3(x, t.y, z), d = to.clone().sub(from);
+  ray.set(from, d.clone().normalize()); ray.far = d.length() - 0.5;
+  console.assert(!ray.intersectObjects(solid).length, 'przedmiot zasłonięty', t.item);
+  ray.far = Infinity;
+});
+let found = 0, ac = null;
+addEventListener('pointerdown', () => { ac ??= new AudioContext(); ac.resume(); });   // dźwięk wolno włączyć dopiero po kliknięciu
+function chime(final) {
+  if (!ac) return;
+  (final ? [523, 659, 784, 1047] : [659, 988]).forEach((f, i) => {
+    const o = ac.createOscillator(), g = ac.createGain(), t0 = ac.currentTime + i * 0.13;
+    o.type = 'triangle'; o.frequency.value = f;
+    g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(0.25, t0 + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.7);
+    o.connect(g).connect(ac.destination); o.start(t0); o.stop(t0 + 0.75);
+  });
+}
+const scoreEl = document.getElementById('score');
+function collect(t) {
+  t.found = true; t.mesh.visible = t.beam.visible = false; found++;
+  scoreEl.textContent = `Znalezione przedmioty: ${found}/${TASKS.length}`;
+  chime(found === TASKS.length);
+  if (panelStop >= 0) drawPanel(panelStop);
+}
+
 // ---------- Napisy nad przystankami i tablica z opisem ----------
 function wrap(ctx, text, maxW) {
   const lines = []; let line = '';
@@ -596,24 +832,31 @@ for (const s of STOPS) {
   scene.add(marker);
 }
 
-const panelCanvas = document.createElement('canvas'); panelCanvas.width = 1024; panelCanvas.height = 640;
+const panelCanvas = document.createElement('canvas'); panelCanvas.width = 2048; panelCanvas.height = 1280;
 const panelTex = new THREE.CanvasTexture(panelCanvas);
 panelTex.colorSpace = THREE.SRGBColorSpace;
+panelTex.anisotropy = 8;
 const panel = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 1.5), new THREE.MeshBasicMaterial({ map: panelTex, transparent: true, fog: false, toneMapped: false }));
 panel.visible = false;
 scene.add(panel);
 let panelStop = -1;
 function drawPanel(i) {
-  const s = STOPS[i], g = panelCanvas.getContext('2d');
+  const s = STOPS[i], t = TASKS[i], g = panelCanvas.getContext('2d');
+  g.setTransform(2, 0, 0, 2, 0, 0);   // rysujemy w 1024×640, płótno jest 2× większe = ostry tekst w goglach
   g.clearRect(0, 0, 1024, 640);
   g.fillStyle = 'rgba(253,246,227,.95)'; g.strokeStyle = '#8a6d3b'; g.lineWidth = 8;
   g.beginPath(); g.roundRect(4, 4, 1016, 632, 36); g.fill(); g.stroke();
   g.fillStyle = '#3b2f1e'; g.font = 'bold 58px Trebuchet MS, sans-serif';
-  g.fillText(`${i + 1}/${STOPS.length}  ${s.name}`, 44, 90, 940);
+  g.fillText(`${i + 1}/${STOPS.length}  ${s.name}`, 44, 90, 760);
+  g.font = 'bold 40px Trebuchet MS, sans-serif'; g.fillStyle = '#a07a1c'; g.textAlign = 'right';
+  g.fillText(`★ ${found}/${TASKS.length}`, 980, 88); g.textAlign = 'left'; g.fillStyle = '#3b2f1e';
   g.font = '36px Trebuchet MS, sans-serif';
   wrap(g, s.text, 936).forEach((l, n) => g.fillText(l, 44, 160 + n * 46));
   g.fillStyle = '#8a6d3b'; g.font = 'italic 34px Trebuchet MS, sans-serif';
   g.fillText(s.ref, 44, 600);
+  g.font = 'bold 34px Trebuchet MS, sans-serif';
+  g.fillStyle = t.found ? '#2f6b2a' : '#7a3b10';
+  g.fillText(found === TASKS.length ? 'Brawo! Wszystkie przedmioty znalezione!' : t.found ? '✓ ' + t.done : 'Zadanie: znajdź ' + t.find + ' i podejdź do niego.', 44, 545, 936);
   panelTex.needsUpdate = true;
 }
 
@@ -706,6 +949,20 @@ renderer.setAnimationLoop(() => {
   }
   camera.getWorldPosition(v);
   player.position.y = floorY(v.x, v.z);
+
+  const time = clock.elapsedTime;
+  for (const t of TASKS) {
+    if (t.found) continue;
+    t.mesh.rotation.y = time * 1.2; t.mesh.position.y = t.y + Math.sin(time * 2) * 0.06;
+    if (Math.hypot(v.x - t.x, v.z - t.z) < 1.6) collect(t);
+  }
+  for (const f of figures) {
+    const p = f.mesh.position, d = Math.hypot(v.x - p.x, v.z - p.z);
+    f.label.visible = d < 5;
+    let yaw = f.baseYaw;
+    if (f.jesus && d < 6) yaw = Math.atan2(v.x - p.x, v.z - p.z);   // Jezus odwraca się do ciebie
+    f.mesh.rotation.y += Math.atan2(Math.sin(yaw - f.mesh.rotation.y), Math.cos(yaw - f.mesh.rotation.y)) * Math.min(1, dt * 3);
+  }
 
   // tablica najbliższego przystanku
   let best = -1, bestD = 12;
